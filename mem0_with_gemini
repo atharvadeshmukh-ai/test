@@ -1,0 +1,130 @@
+import os
+from dotenv import load_dotenv
+from google import genai
+from mem0 import Memory
+
+load_dotenv()
+
+# mem0's Gemini embedder reads from GOOGLE_API_KEY (not GEMINI_API_KEY)
+# So we set both to be safe
+os.environ["GOOGLE_API_KEY"] = os.getenv("GEMINI_API_KEY", "")
+
+config = {
+    "embedder": {
+        "provider": "gemini",
+        "config": {
+            "model": "gemini-embedding-001",  # must include "models/" prefix
+        }
+    },
+    "llm": {
+        "provider": "gemini",
+        "config": {
+            "model": "gemini-2.5-flash",
+            "temperature": 0.2,
+            "max_tokens": 2000,
+        }
+    },
+    "vector_store": {
+        "provider": "qdrant",
+        "config": {
+            "path": ".qdrant_data",
+            "collection_name": "hindi_tutor_session`",
+            "on_disk": True,
+            "embedding_model_dims": 768,  # Gemini embeddings are 768-dim, NOT 1536
+        }
+    }
+}
+
+client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+memory = Memory.from_config(config)
+USER_ID = "beau_student_01"
+
+# A helper to map simple user-friendly numbers to complex database UUIDs
+memory_map = {}
+
+def handle_chat():
+    global memory
+    global memory_map
+
+    print("\n" + "="*45)
+    print("🇪🇸  PERSONALIZED AI hindi TUTOR")
+    print("Status: Memory Persistent | Storage: Local Disk")
+    print("Powered by: Google Gemini (100% OpenAI-free)")
+    print("Commands: /memories, /forget [num], exit")
+    print("="*45 + "\n")
+
+    try:
+        while True:
+            user_input = input("You: ").strip()
+
+            if not user_input: continue
+            if user_input.lower() in ['exit', 'quit']: break
+
+            # MEMORY OPERATION: LISTING (get_all)
+            if user_input == '/memories':
+                res = memory.get_all(user_id=USER_ID)
+                all_memories = res.get('results', []) if isinstance(res, dict) else res
+
+                print("\n🧠 KNOWLEDGE BASE:")
+                if not all_memories:
+                    print("(Empty)")
+                else:
+                    memory_map = {}
+                    for i, m in enumerate(all_memories, 1):
+                        mem_text = m['memory'] if isinstance(m, dict) else m
+                        mem_id = m.get('id') if isinstance(m, dict) else None
+                        memory_map[str(i)] = mem_id
+                        print(f"{i}. {mem_text}")
+                print("-" * 25 + "\n")
+                continue
+
+            # MEMORY OPERATION: DELETING (delete)
+            if user_input.startswith('/forget '):
+                try:
+                    num = user_input.split(' ')[1]
+                    full_id = memory_map.get(num)
+                    if full_id:
+                        memory.delete(full_id)
+                        print(f"\n🗑️  Pruned memory {num}.\n")
+                    else:
+                        print("\n⚠️  Invalid index.\n")
+                except (IndexError, ValueError):
+                    print("\n⚠️  Use: /forget [number]\n")
+                continue
+
+            try:
+                # MEMORY OPERATION: SEARCHING (search)
+                search_results = memory.search(user_input, user_id=USER_ID)
+                actual_results = search_results.get('results', []) if isinstance(search_results, dict) else search_results
+                context = "\n".join([m['memory'] if isinstance(m, dict) else m for m in actual_results])
+
+                # Build prompt with system context + user message
+                prompt = (
+                    f"You are a friendly and encouraging hindi Tutor. "
+                    f"Personalize your responses based on what you know about this student:\n"
+                    f"{context}\n\n"
+                    f"Student: {user_input}"
+                )
+
+                # GEMINI API CALL
+                response = client.models.generate_content(
+                    model="gemini-2.5-flash",
+                    contents=prompt
+                )
+
+                reply = response.text
+                print(f"\nAI: {reply}\n")
+
+                # MEMORY OPERATION: ADDING (add)
+                memory.add(user_input, user_id=USER_ID)
+
+            except Exception as e:
+                print(f"⚠️  Error: {e}")
+
+    finally:
+        # Professional cleanup to prevent Qdrant race conditions
+        del memory
+        os._exit(0)
+
+if __name__ == "__main__":
+    handle_chat()
